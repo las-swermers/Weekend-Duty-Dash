@@ -97,6 +97,51 @@ export function isWeekendMode(now: Date = new Date()): boolean {
   return false;
 }
 
+// ─── Live Health Center: school-day / evening mode ──────────────────────
+//
+// During the school day the Live HC tab answers "who is in the Health
+// Center right now". Once the school day ends (16:30 Europe/Zurich) duty
+// staff need the same thing the Weekend page gives them for Friday: who
+// was in the Health Center (or on a rest pass) during the day. The tab
+// stays in that "was in" mode until midnight, then switches back.
+export const HC_SCHOOL_DAY_START = { hour: 8, minute: 0 };
+export const HC_SCHOOL_DAY_END = { hour: 16, minute: 30 };
+
+// Today's school-day window: 08:00 → 16:30 Europe/Zurich.
+export function hcSchoolDayWindow(now: Date = new Date()): WeekendRange {
+  const start = new TZDate(now, TZ);
+  start.setHours(HC_SCHOOL_DAY_START.hour, HC_SCHOOL_DAY_START.minute, 0, 0);
+  const end = new TZDate(now, TZ);
+  end.setHours(HC_SCHOOL_DAY_END.hour, HC_SCHOOL_DAY_END.minute, 0, 0);
+  return { start, end };
+}
+
+// "live" from 00:00 until the school day ends, "evening" from 16:30 until
+// midnight Europe/Zurich.
+export function hcLiveMode(now: Date = new Date()): "live" | "evening" {
+  const { end } = hcSchoolDayWindow(now);
+  return now.getTime() >= end.getTime() ? "evening" : "live";
+}
+
+// Minutes of [inMs, outMs) that fall inside today's school day. Never
+// counts time that has not happened yet.
+export function hcSchoolDayOverlapMinutes(
+  intervals: ReadonlyArray<{ inMs: number; outMs: number }>,
+  now: Date = new Date(),
+): number {
+  const { start, end } = hcSchoolDayWindow(now);
+  const winStart = start.getTime();
+  const winEnd = Math.min(end.getTime(), now.getTime());
+  let total = 0;
+  for (const it of intervals) {
+    total += Math.max(
+      0,
+      Math.min(it.outMs, winEnd) - Math.max(it.inMs, winStart),
+    );
+  }
+  return Math.round(total / 60_000);
+}
+
 // Today's local-day window: 00:00 → 23:59:59.999 Europe/Zurich.
 export function todayRange(now: Date = new Date()): WeekendRange {
   const start = new TZDate(now, TZ);
