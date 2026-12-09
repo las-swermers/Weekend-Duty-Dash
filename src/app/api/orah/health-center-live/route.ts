@@ -3,12 +3,19 @@
 // 05:00 Europe/Zurich boundary. Resets daily. Combines the location-record
 // timeline (events today) with get-current (still-in roster) so that
 // students who came in yesterday and never left still appear.
+//
+// From the end of the school day (16:30) until midnight the response is in
+// "evening" mode: students who were in HC / on a rest pass during the
+// 08:00–16:30 school day and have since left are reported as "was-in"
+// rather than "discharged", so duty staff can see who spent the day there
+// (the weekday equivalent of the Weekend page's "Rested Friday").
 
 import { NextResponse } from "next/server";
 
 import { TZDate } from "@date-fns/tz";
 
 import { auth } from "@/lib/auth";
+import { hcLiveMode, hcSchoolDayOverlapMinutes } from "@/lib/dates";
 import { OrahError, isMockMode, orahCall } from "@/lib/orah";
 import {
   buildHouseMap,
@@ -38,10 +45,14 @@ interface DashboardHCStudent {
   location: string;
   locationId: number;
   isRestInRoom: boolean;
-  status: "in" | "discharged";
+  // "was-in" is only emitted in evening mode: left HC, but was there
+  // during today's school day.
+  status: "in" | "discharged" | "was-in";
   checkInISO: string;
   checkOutISO?: string;
   durationMinutes: number;
+  // Minutes spent in HC / on a rest pass during today's 08:00–16:30.
+  schoolDayMinutes: number;
 }
 
 function parseIdList(env: string | undefined): number[] {
@@ -80,7 +91,9 @@ export async function GET() {
 
   if (isMockMode()) {
     const now = new Date().toISOString();
+    const mode = hcLiveMode();
     return NextResponse.json({
+      mode,
       students: HC_STUDENTS.map((s, i) => ({
         id: s.id,
         name: s.initials,
@@ -90,10 +103,16 @@ export async function GET() {
         location: "Health Center",
         locationId: 0,
         isRestInRoom: false,
-        status: i === 0 ? ("discharged" as const) : ("in" as const),
+        status:
+          i === 0
+            ? mode === "evening"
+              ? ("was-in" as const)
+              : ("discharged" as const)
+            : ("in" as const),
         checkInISO: now,
         checkOutISO: i === 0 ? now : undefined,
         durationMinutes: 30 + i * 15,
+        schoolDayMinutes: 30 + i * 15,
       })),
       pulledAt: now,
       source: "mock",
@@ -101,7 +120,9 @@ export async function GET() {
   }
 
   try {
-    const { startISO, endISO } = todayHcWindow();
+    const nowDate = new Date();
+    const mode = hcLiveMode(nowDate);
+    const { startISO, endISO } = todayHcWindow(nowDate);
 
     const hc = await resolveHealthCenterLocationIds();
     const hcSet = new Set(hc.ids);
@@ -244,6 +265,10 @@ export async function GET() {
         totalMs += Math.max(0, close - it.inMs);
       }
       const durationMinutes = Math.max(0, Math.round(totalMs / 60_000));
+      const schoolDayMinutes = hcSchoolDayOverlapMinutes(
+        intervals.map((it) => ({ inMs: it.inMs, outMs: it.outMs ?? endMs })),
+        nowDate,
+      );
 
       // get-current is the source of truth for "currently in HC".
       const isCurrentlyIn = Boolean(stillIn);
@@ -269,16 +294,22 @@ export async function GET() {
         location: locationName,
         locationId: primaryRec.location?.id ?? 0,
         isRestInRoom: rest,
-        status: isCurrentlyIn ? "in" : "discharged",
+        status: isCurrentlyIn
+          ? "in"
+          : mode === "evening" && schoolDayMinutes > 0
+            ? "was-in"
+            : "discharged",
         checkInISO: new Date(last.inMs).toISOString(),
         checkOutISO: isCurrentlyIn
           ? undefined
           : new Date(last.outMs!).toISOString(),
         durationMinutes,
+        schoolDayMinutes,
       });
     }
 
     return NextResponse.json({
+      mode,
       students: out,
       window: { startISO, endISO, label: "Today since 05:00 Europe/Zurich" },
       hcLocations: { ids: hc.ids, via: hc.via },

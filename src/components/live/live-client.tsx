@@ -58,11 +58,16 @@ interface HCStudent {
   location: string;
   locationId: number;
   isRestInRoom: boolean;
-  status: "in" | "discharged";
+  status: "in" | "discharged" | "was-in";
   checkInISO: string;
   checkOutISO?: string;
   durationMinutes: number;
+  schoolDayMinutes?: number;
 }
+
+// "evening" from the end of the school day (16:30) until midnight: the HC
+// tab then reports who was in the Health Center during the day.
+type HCMode = "live" | "evening";
 
 const REFRESH_MS = 30_000;
 
@@ -238,6 +243,7 @@ function StatsStrip({
   onSelect,
   counts,
   byDormLabel,
+  hcMode,
 }: {
   active: TabKey;
   onSelect: (k: TabKey) => void;
@@ -245,6 +251,7 @@ function StatsStrip({
   // reports once mounted). Rendered as — rather than a misleading 00.
   counts: Record<TabKey, number | null>;
   byDormLabel: string;
+  hcMode: HCMode;
 }) {
   return (
     <div className="cr-stats" role="tablist">
@@ -252,7 +259,12 @@ function StatsStrip({
         const n = counts[t.key];
         const sev = severity(n ?? 0);
         const isActive = active === t.key;
-        const sub = t.key === "byDorm" && byDormLabel ? byDormLabel : t.sub;
+        const sub =
+          t.key === "byDorm" && byDormLabel
+            ? byDormLabel
+            : t.key === "hc" && hcMode === "evening"
+              ? "was in HC today"
+              : t.sub;
         return (
           <button
             key={t.key}
@@ -331,13 +343,40 @@ function RosterShell({
 
 // ─── HC tab ──────────────────────────────────────────────────────
 
-function hcTagInfo(s: HCStudent): { label: string; cls: "in" | "out" | "rest" | "overnight" } {
+function hcTagInfo(s: HCStudent): {
+  label: string;
+  cls: "in" | "out" | "rest" | "overnight" | "rested";
+} {
+  if (s.status === "was-in") {
+    return {
+      label: s.isRestInRoom ? "Rested today" : "Was in HC",
+      cls: "rested",
+    };
+  }
   if (s.status === "discharged") {
     return { label: `Out ${formatTime(s.checkOutISO ?? new Date().toISOString())}`, cls: "out" };
   }
   if (s.isRestInRoom) return { label: "Rest pass", cls: "rest" };
   if (s.durationMinutes >= 720) return { label: "Overnight", cls: "overnight" };
   return { label: "In HC", cls: "in" };
+}
+
+function hcDetail(s: HCStudent): string {
+  const base =
+    s.isRestInRoom && s.roomNumber ? `Rest · Rm ${s.roomNumber}` : s.reason;
+  if (s.status !== "was-in") return base;
+  const place = s.isRestInRoom
+    ? s.roomNumber
+      ? `Rest · Rm ${s.roomNumber}`
+      : "Rest pass"
+    : s.location || "Health Center";
+  const day = formatDuration(s.schoolDayMinutes ?? 0);
+  const out = s.checkOutISO ? ` · out ${formatTime(s.checkOutISO)}` : "";
+  return `${place} · ${day} in school day${out}`;
+}
+
+function hcStatusRank(s: HCStudent): number {
+  return s.status === "in" ? 0 : s.status === "was-in" ? 1 : 2;
 }
 
 function HCRow({
@@ -348,8 +387,7 @@ function HCRow({
   onClick: (s: HCStudent) => void;
 }) {
   const tag = hcTagInfo(s);
-  const detail =
-    s.isRestInRoom && s.roomNumber ? `Rest · Rm ${s.roomNumber}` : s.reason;
+  const detail = hcDetail(s);
   return (
     <button type="button" className="cr-row" onClick={() => onClick(s)}>
       <div
@@ -382,8 +420,7 @@ function HCCard({
   onClick: (s: HCStudent) => void;
 }) {
   const tag = hcTagInfo(s);
-  const detail =
-    s.isRestInRoom && s.roomNumber ? `Rest · Rm ${s.roomNumber}` : s.reason;
+  const detail = hcDetail(s);
   return (
     <button
       type="button"
@@ -413,14 +450,23 @@ function HCCard({
   );
 }
 
+function hcGroupCount(list: HCStudent[], mode: HCMode): string {
+  const inNow = list.filter((s) => s.status === "in").length;
+  if (mode !== "evening") return `${list.length} · ${inNow} in now`;
+  const wasIn = list.filter((s) => s.status === "was-in").length;
+  return `${list.length} · ${wasIn} was in today · ${inNow} in now`;
+}
+
 function HCTab({
   students,
   onCardClick,
   view,
+  mode,
 }: {
   students: HCStudent[];
   onCardClick: (s: HCStudent) => void;
   view: "grid" | "list";
+  mode: HCMode;
 }) {
   const grouped = useMemo(() => {
     const m = new Map<string, HCStudent[]>();
@@ -431,7 +477,8 @@ function HCTab({
     }
     for (const list of m.values()) {
       list.sort((a, b) => {
-        if (a.status !== b.status) return a.status === "in" ? -1 : 1;
+        const rank = hcStatusRank(a) - hcStatusRank(b);
+        if (rank !== 0) return rank;
         return a.checkInISO.localeCompare(b.checkInISO);
       });
     }
@@ -456,13 +503,12 @@ function HCTab({
     <div className="cr-groups-cols">
       {groupKeys.map((key) => {
         const list = grouped.get(key) ?? [];
-        const inNow = list.filter((s) => s.status === "in").length;
         return (
           <div key={key} className="cr-dorm-group">
             <div className="cr-dorm-group__head">
               <h3 className="cr-dorm-group__title">{key}</h3>
               <span className="cr-dorm-group__count">
-                {list.length} · {inNow} in now
+                {hcGroupCount(list, mode)}
               </span>
             </div>
             {view === "list" ? (
@@ -710,6 +756,7 @@ function ByDormTab({
   dormsLabel,
   hasSelection,
   hcStudents,
+  hcMode,
   todayRecords,
   weekendRecords,
   onHcClick,
@@ -718,6 +765,7 @@ function ByDormTab({
   dormsLabel: string;
   hasSelection: boolean;
   hcStudents: HCStudent[];
+  hcMode: HCMode;
   todayRecords: PastoralEntry[];
   weekendRecords: PastoralEntry[];
   onHcClick: (s: HCStudent) => void;
@@ -730,7 +778,6 @@ function ByDormTab({
   if (total === 0) {
     return <div className="cr-empty">Nothing flagged for {dormsLabel}.</div>;
   }
-  const inNow = hcStudents.filter((s) => s.status === "in").length;
 
   return (
     <div className="cr-groups-cols">
@@ -738,7 +785,7 @@ function ByDormTab({
         <div className="cr-dorm-group__head">
           <h3 className="cr-dorm-group__title">Health Center</h3>
           <span className="cr-dorm-group__count">
-            {hcStudents.length} · {inNow} in now
+            {hcGroupCount(hcStudents, hcMode)}
           </span>
         </div>
         {hcStudents.length === 0 ? (
@@ -826,6 +873,15 @@ function Drawer({
       ["Duration", formatDuration(s.durationMinutes)],
       ["Status", tag.label],
     ];
+    if (s.status !== "in" && s.checkOutISO) {
+      fields.splice(5, 0, ["Checked out", formatCheckIn(s.checkOutISO)]);
+    }
+    if ((s.schoolDayMinutes ?? 0) > 0) {
+      fields.push([
+        "During school day (08:00–16:30)",
+        formatDuration(s.schoolDayMinutes ?? 0),
+      ]);
+    }
   } else {
     const e = state.item;
     initials = e.studentInitials;
@@ -964,7 +1020,7 @@ export function LiveClient(props: Props) {
     formatTime(new Date().toISOString()),
   );
 
-  const hc = useSWR<{ students: HCStudent[] }>(
+  const hc = useSWR<{ students: HCStudent[]; mode?: HCMode }>(
     "/api/orah/health-center-live",
     fetcher,
     { refreshInterval: REFRESH_MS },
@@ -1033,7 +1089,13 @@ export function LiveClient(props: Props) {
   }, [hc, todayInfractions, weekendInfractions, dormNotes]);
 
   const allStudents = hc.data?.students ?? [];
+  const hcMode: HCMode = hc.data?.mode === "evening" ? "evening" : "live";
   const hcInNow = allStudents.filter((s) => s.status === "in").length;
+  // Evening: everyone who was in HC during the school day, plus anyone
+  // there right now.
+  const hcWasInToday = allStudents.filter(
+    (s) => s.status === "in" || s.status === "was-in",
+  ).length;
 
   const filteredStudents = useMemo(() => {
     if (active !== "hc" || !query.trim()) return allStudents;
@@ -1109,12 +1171,15 @@ export function LiveClient(props: Props) {
   );
 
   const byDormStatCount =
-    byDormStudents.filter((s) => s.status === "in").length +
+    byDormStudents.filter(
+      (s) =>
+        s.status === "in" || (hcMode === "evening" && s.status === "was-in"),
+    ).length +
     byDormToday.length +
     byDormWeekend.length;
 
   const counts: Record<TabKey, number | null> = {
-    hc: hcInNow,
+    hc: hcMode === "evening" ? hcWasInToday : hcInNow,
     today: todayRecords.length,
     weekend: weekendRecords.length,
     byDorm: byDormStatCount,
@@ -1146,6 +1211,7 @@ export function LiveClient(props: Props) {
         onSelect={setActive}
         counts={counts}
         byDormLabel={effectiveByDormLabel}
+        hcMode={hcMode}
       />
       <div className="cr-main">
         <RosterShell
@@ -1205,6 +1271,7 @@ export function LiveClient(props: Props) {
                 students={filteredStudents}
                 onCardClick={(s) => setDrawer({ kind: "hc", item: s })}
                 view={hcView}
+                mode={hcMode}
               />
             )
           ) : active === "today" ? (
@@ -1242,6 +1309,7 @@ export function LiveClient(props: Props) {
               dormsLabel={effectiveByDormLabel}
               hasSelection={effectiveByDormSet.size > 0}
               hcStudents={byDormStudents}
+              hcMode={hcMode}
               todayRecords={byDormToday}
               weekendRecords={byDormWeekend}
               onHcClick={(s) => setDrawer({ kind: "hc", item: s })}
