@@ -11,6 +11,8 @@ export interface PastoralEntry {
   category: string;
   description: string;
   createdBy: string;
+  watchlistExpiry?: string;
+  expiringSoon?: boolean;
 }
 
 export interface ServedEntry {

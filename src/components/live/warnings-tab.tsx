@@ -42,6 +42,124 @@ async function errorText(res: Response): Promise<string> {
   return `${head} — ${cleaned}`;
 }
 
+// ─── Health Center follow-up ─────────────────────────────────────
+//
+// Students who spent part of the school day in the Health Center (or on a
+// rest pass) on several school days recently. It lives here rather than on
+// the duty tabs because it is a prompt for a follow-up conversation, not
+// something to act on tonight.
+
+interface HcFollowUpStudent {
+  id: number;
+  name: string;
+  initials: string;
+  dorm: string;
+  yearLevel: string | null;
+  days: string[];
+  dayCount: number;
+  streak: number;
+  level: "streak" | "repeat";
+  inNow: boolean;
+}
+
+interface HcFollowUpResponse {
+  students: HcFollowUpStudent[];
+  thresholds: { windowDays: number; minDays: number; minMinutesPerDay: number };
+  complete: boolean;
+}
+
+function shortDay(key: string): string {
+  // Midday UTC so the Zurich offset can't roll the date.
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Zurich",
+    weekday: "short",
+    day: "numeric",
+  }).format(new Date(`${key}T12:00:00Z`));
+}
+
+function HcFollowUp({ query, dorm }: { query: string; dorm: string }) {
+  const { data, error } = useSWR<HcFollowUpResponse>(
+    "/api/orah/hc-patterns",
+    fetcher,
+    { refreshInterval: 5 * 60_000, revalidateOnFocus: false },
+  );
+
+  const list = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return (data?.students ?? []).filter((s) => {
+      if (dorm !== "all" && s.dorm !== dorm) return false;
+      if (!q) return true;
+      return [s.name, s.dorm, s.yearLevel ?? ""].some((v) =>
+        v.toLowerCase().includes(q),
+      );
+    });
+  }, [data, query, dorm]);
+
+  if (error) {
+    return (
+      <div className="cr-warn-notice cr-warn-notice--muted no-print">
+        Health Center follow-up could not load: {(error as Error).message}
+      </div>
+    );
+  }
+  if (!data) return null;
+  const t = data.thresholds;
+  if (list.length === 0 && data.complete) return null;
+
+  return (
+    <div className="cr-serve cr-hcfu">
+      <div className="cr-serve__group">
+        <div className="cr-serve__group-head">
+          <h3 className="cr-serve__group-title">Health Center follow-up</h3>
+          <span className="cr-serve__group-count">
+            {list.length} {list.length === 1 ? "student" : "students"} ·{" "}
+            {t.minDays}+ school days in {t.windowDays}
+          </span>
+        </div>
+        {!data.complete && (
+          <div className="cr-warn-notice cr-warn-notice--muted">
+            Orah returned more location records than this check reads, so the
+            list below may be missing students.
+          </div>
+        )}
+        <div className="cr-serve__group-body">
+          {list.map((s) => (
+            <div key={s.id} className="cr-serve-card cr-hcfu__card">
+              <div
+                className="cr-serve-card__photo"
+                style={{ background: photoGradient(s.name) }}
+                aria-hidden
+              >
+                {s.initials}
+              </div>
+              <div className="cr-serve-card__body">
+                <div className="cr-serve-card__name">{s.name}</div>
+                <div className="cr-serve-card__sub">
+                  {s.dorm}
+                  {s.yearLevel ? ` · Yr ${s.yearLevel}` : ""}
+                </div>
+                <div className="cr-serve-card__desc">
+                  {s.dayCount} school days in HC or resting
+                  {s.streak >= t.minDays ? ` · ${s.streak} in a row` : ""}
+                  {s.inNow ? " · in now" : ""}
+                </div>
+                <div className="cr-serve-card__by">
+                  {s.days.map(shortDay).join(" · ")}
+                </div>
+                <span
+                  className={`cr-hcfu__tag cr-hcfu__tag--${s.level}`}
+                >
+                  {s.level === "streak" ? "Days in a row" : "Repeat visits"}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function levelLabel(s: WarningStudent): { text: string; tone: string } {
   const lv = s.effectiveLevel;
   if (lv <= 0) return { text: "Watching", tone: "low" };
@@ -686,6 +804,8 @@ export function WarningsTab({
       )}
 
       {notice && <div className="cr-warn-notice">{notice}</div>}
+
+      {offset === 0 && <HcFollowUp query={query} dorm={dorm} />}
 
       {!canLog && data && (
         <div className="cr-warn-notice cr-warn-notice--muted">

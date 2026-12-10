@@ -2,10 +2,17 @@
 // off_grounds or home. Joins location-record/get-current with
 // the location/tree response so we can filter by location state
 // (which doesn't appear on the location record itself).
+//
+// `late` is true from OFF_CAMPUS_LATE_AFTER (HH:MM Europe/Zurich, default
+// 22:00) until 05:00. The Live page uses it to surface students who are
+// still signed out off grounds late in the evening. Orah's API has no way
+// to list leaves, so this cannot tell an approved overnight leave from a
+// late return — it shows who is out, and duty staff judge.
 
 import { NextResponse } from "next/server";
 
 import { auth } from "@/lib/auth";
+import { isOffCampusLate, offCampusLateAfter } from "@/lib/dates";
 import { OrahError, isMockMode, orahCall } from "@/lib/orah";
 import {
   buildHouseMap,
@@ -29,6 +36,7 @@ interface OffCampusStudent {
   locationId: number;
   state: "off_grounds" | "home";
   since: string;
+  sinceISO: string;
 }
 
 export async function GET() {
@@ -40,6 +48,8 @@ export async function GET() {
   if (isMockMode()) {
     return NextResponse.json({
       students: [],
+      late: isOffCampusLate(),
+      lateAfter: offCampusLateAfter().label,
       pulledAt: new Date().toISOString(),
       source: "mock",
     });
@@ -96,6 +106,7 @@ export async function GET() {
         locationId: r.location.id,
         state,
         since,
+        sinceISO: r.record_time,
       });
     }
 
@@ -103,6 +114,8 @@ export async function GET() {
 
     return NextResponse.json({
       students: out,
+      late: isOffCampusLate(),
+      lateAfter: offCampusLateAfter().label,
       counts: {
         offGrounds: out.filter((s) => s.state === "off_grounds").length,
         home: out.filter((s) => s.state === "home").length,

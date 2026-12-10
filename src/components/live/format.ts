@@ -39,6 +39,14 @@ export function formatCheckIn(iso: string): string {
   }).format(new Date(iso));
 }
 
+// "expires in 5h" / "expires in 2d" for a watchlist flag about to lapse.
+export function formatExpiresIn(iso: string, now: Date = new Date()): string {
+  const hours = Math.max(0, (Date.parse(iso) - now.getTime()) / 3_600_000);
+  if (hours < 1) return "expires within the hour";
+  if (hours < 24) return `expires in ${Math.round(hours)}h`;
+  return `expires in ${Math.round(hours / 24)}d`;
+}
+
 export function formatDuration(min: number): string {
   if (min < 60) return `${min}m`;
   const h = Math.floor(min / 60);
