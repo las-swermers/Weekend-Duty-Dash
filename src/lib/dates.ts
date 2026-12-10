@@ -142,6 +142,53 @@ export function hcSchoolDayOverlapMinutes(
   return Math.round(total / 60_000);
 }
 
+// ─── Late off-campus check ──────────────────────────────────────────────
+
+// Time of evening after which a student still signed out off grounds is
+// worth a second look. OFF_CAMPUS_LATE_AFTER overrides it ("HH:MM").
+export function offCampusLateAfter(): {
+  hour: number;
+  minute: number;
+  label: string;
+} {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(
+    (process.env.OFF_CAMPUS_LATE_AFTER ?? "").trim(),
+  );
+  const hour = m ? Number(m[1]) : 22;
+  const minute = m ? Number(m[2]) : 0;
+  if (hour > 23 || minute > 59) return { hour: 22, minute: 0, label: "22:00" };
+  return {
+    hour,
+    minute,
+    label: `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`,
+  };
+}
+
+// True from the late-after time until 05:00 the next morning.
+export function isOffCampusLate(now: Date = new Date()): boolean {
+  const local = new TZDate(now, TZ);
+  const mins = local.getHours() * 60 + local.getMinutes();
+  const { hour, minute } = offCampusLateAfter();
+  return mins >= hour * 60 + minute || mins < 5 * 60;
+}
+
+// ─── Watchlist expiry ───────────────────────────────────────────────────
+
+// A watchlist flag that expires this soon is about to drop off the duty
+// lists whether or not the consequence was served.
+export const WATCHLIST_EXPIRING_HOURS = 48;
+
+export function isWatchlistExpiringSoon(
+  expiry: string | null | undefined,
+  now: Date = new Date(),
+): boolean {
+  if (!expiry) return false;
+  const t = Date.parse(expiry);
+  if (!Number.isFinite(t)) return false;
+  const left = t - now.getTime();
+  return left >= 0 && left <= WATCHLIST_EXPIRING_HOURS * 60 * 60 * 1000;
+}
+
 // Today's local-day window: 00:00 → 23:59:59.999 Europe/Zurich.
 export function todayRange(now: Date = new Date()): WeekendRange {
   const start = new TZDate(now, TZ);

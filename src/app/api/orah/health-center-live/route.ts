@@ -9,6 +9,10 @@
 // 08:00–16:30 school day and have since left are reported as "was-in"
 // rather than "discharged", so duty staff can see who spent the day there
 // (the weekday equivalent of the Weekend page's "Rested Friday").
+//
+// A student who was in HC during the school day and whose current Orah
+// location is off grounds gets `offCampusNow` set to that location's name,
+// so "sick by day, out by evening" stands out on the duty screen.
 
 import { NextResponse } from "next/server";
 
@@ -22,6 +26,7 @@ import {
   buildStudentMap,
   listHouses,
   listLocationRecordTimeline,
+  listLocationsFlat,
   listStudents,
   resolveHealthCenterLocationIds,
   studentDisplayName,
@@ -53,6 +58,9 @@ interface DashboardHCStudent {
   durationMinutes: number;
   // Minutes spent in HC / on a rest pass during today's 08:00–16:30.
   schoolDayMinutes: number;
+  // Name of the off-grounds location the student is signed out to right
+  // now, when they were in HC during today's school day.
+  offCampusNow?: string;
 }
 
 function parseIdList(env: string | undefined): number[] {
@@ -151,7 +159,8 @@ export async function GET() {
       return false;
     };
 
-    const [timeline, currentResp, students, houses] = await Promise.all([
+    const [timeline, currentResp, students, houses, locations] =
+      await Promise.all([
       listLocationRecordTimeline(startISO, endISO, {
         pageSize: 500,
         maxPages: 20,
@@ -161,10 +170,14 @@ export async function GET() {
       ),
       listStudents(),
       listHouses(),
+      listLocationsFlat(),
     ]);
 
     const studentMap = buildStudentMap(students);
     const houseMap = buildHouseMap(houses);
+    const offGroundsIds = new Set(
+      locations.filter((l) => l.state === "off_grounds").map((l) => l.id),
+    );
 
     // Track every student's current location record (any location) so we
     // can detect students whose pass ended via a location change that did
@@ -283,6 +296,14 @@ export async function GET() {
       const roomNumber = student?.room_number?.trim() || undefined;
       const rest = isRestLocation(primaryRec.location);
       const locationName = primaryRec.location?.name ?? "Health Center";
+      const currentRec = currentByStudent.get(studentId);
+      const offCampusNow =
+        !isCurrentlyIn &&
+        schoolDayMinutes > 0 &&
+        currentRec?.location &&
+        offGroundsIds.has(currentRec.location.id)
+          ? currentRec.location.name
+          : undefined;
 
       out.push({
         id: studentId,
@@ -305,6 +326,7 @@ export async function GET() {
           : new Date(last.outMs!).toISOString(),
         durationMinutes,
         schoolDayMinutes,
+        offCampusNow,
       });
     }
 

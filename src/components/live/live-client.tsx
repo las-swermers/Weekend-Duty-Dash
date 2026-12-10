@@ -15,6 +15,7 @@ import {
   formatDate,
   formatDateTime,
   formatDuration,
+  formatExpiresIn,
   formatTime,
   photoGradient,
 } from "@/components/live/format";
@@ -63,6 +64,22 @@ interface HCStudent {
   checkOutISO?: string;
   durationMinutes: number;
   schoolDayMinutes?: number;
+  offCampusNow?: string;
+}
+
+interface OffCampusStudent {
+  id: number;
+  name: string;
+  dorm: string;
+  location: string;
+  state: "off_grounds" | "home";
+  since: string;
+}
+
+interface OffCampusResponse {
+  students: OffCampusStudent[];
+  late?: boolean;
+  lateAfter?: string;
 }
 
 // "evening" from the end of the school day (16:30) until midnight: the HC
@@ -236,6 +253,42 @@ function LastNightStrip({ data }: { data?: DormNotesResponse }) {
   );
 }
 
+// ─── Late off-campus strip ───────────────────────────────────────
+//
+// Shown only late in the evening (server decides, default from 22:00):
+// students whose current Orah location is off grounds. Orah's API cannot
+// list approved leaves, so this is "who is out", not "who is overdue".
+
+function OffCampusLateStrip({ data }: { data?: OffCampusResponse }) {
+  if (!data?.late) return null;
+  const out = (data.students ?? []).filter((s) => s.state === "off_grounds");
+  if (out.length === 0) return null;
+  return (
+    <div className="cr-lastnight cr-lastnight--alert">
+      <div className="cr-lastnight__label">
+        <span className="cr-lastnight__dot" />
+        Off campus <em>after {data.lateAfter ?? "22:00"}</em>
+        <span className="cr-lastnight__count">
+          {out.length} {out.length === 1 ? "student" : "students"}
+        </span>
+      </div>
+      <div className="cr-lastnight__items">
+        {out.map((s) => (
+          <div className="cr-lastnight__item" key={s.id}>
+            <strong>{s.name}</strong>
+            <span className="cr-lastnight__sep">·</span>
+            <span className="cr-lastnight__dorm">{s.dorm}</span>
+            <span className="cr-lastnight__sep">·</span>
+            <span className="cr-lastnight__note">
+              {s.location} since {s.since}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 // ─── Stats strip ─────────────────────────────────────────────────
 
 function StatsStrip({
@@ -347,6 +400,7 @@ function hcTagInfo(s: HCStudent): {
   label: string;
   cls: "in" | "out" | "rest" | "overnight" | "rested";
 } {
+  if (s.offCampusNow) return { label: "Now off campus", cls: "overnight" };
   if (s.status === "was-in") {
     return {
       label: s.isRestInRoom ? "Rested today" : "Was in HC",
@@ -364,6 +418,10 @@ function hcTagInfo(s: HCStudent): {
 function hcDetail(s: HCStudent): string {
   const base =
     s.isRestInRoom && s.roomNumber ? `Rest · Rm ${s.roomNumber}` : s.reason;
+  if (s.offCampusNow) {
+    const day = formatDuration(s.schoolDayMinutes ?? 0);
+    return `In HC ${day} today · signed out to ${s.offCampusNow}`;
+  }
   if (s.status !== "was-in") return base;
   const place = s.isRestInRoom
     ? s.roomNumber
@@ -376,6 +434,8 @@ function hcDetail(s: HCStudent): string {
 }
 
 function hcStatusRank(s: HCStudent): number {
+  // "In HC today, off campus now" is the one duty staff should see first.
+  if (s.offCampusNow) return -1;
   return s.status === "in" ? 0 : s.status === "was-in" ? 1 : 2;
 }
 
@@ -452,9 +512,11 @@ function HCCard({
 
 function hcGroupCount(list: HCStudent[], mode: HCMode): string {
   const inNow = list.filter((s) => s.status === "in").length;
-  if (mode !== "evening") return `${list.length} · ${inNow} in now`;
+  const off = list.filter((s) => s.offCampusNow).length;
+  const offText = off > 0 ? ` · ${off} off campus now` : "";
+  if (mode !== "evening") return `${list.length} · ${inNow} in now${offText}`;
   const wasIn = list.filter((s) => s.status === "was-in").length;
-  return `${list.length} · ${wasIn} was in today · ${inNow} in now`;
+  return `${list.length} · ${wasIn} was in today · ${inNow} in now${offText}`;
 }
 
 function HCTab({
@@ -543,7 +605,9 @@ function ServeCard({
   return (
     <button
       type="button"
-      className="cr-serve-card"
+      className={`cr-serve-card${
+        entry.expiringSoon ? " cr-serve-card--expiring" : ""
+      }`}
       title={`${entry.studentName} · ${entry.category}`}
       onClick={() => onClick(entry)}
     >
@@ -563,6 +627,11 @@ function ServeCard({
           <div className="cr-serve-card__desc">{entry.description}</div>
         )}
         <div className="cr-serve-card__by">By {entry.createdBy}</div>
+        {entry.expiringSoon && entry.watchlistExpiry && (
+          <span className="cr-serve-card__expiring">
+            Unserved · {formatExpiresIn(entry.watchlistExpiry)}
+          </span>
+        )}
       </div>
     </button>
   );
@@ -652,6 +721,22 @@ function MultiDormChips({
   );
 }
 
+// Watchlist flags about to lapse unserved go first, soonest expiry first.
+function byExpiryThenDate(a: PastoralEntry, b: PastoralEntry): number {
+  const ax = a.expiringSoon ? 0 : 1;
+  const bx = b.expiringSoon ? 0 : 1;
+  if (ax !== bx) return ax - bx;
+  if (a.expiringSoon && b.expiringSoon) {
+    return (a.watchlistExpiry ?? "").localeCompare(b.watchlistExpiry ?? "");
+  }
+  return a.date < b.date ? 1 : -1;
+}
+
+function expiringSuffix(list: PastoralEntry[]): string {
+  const n = list.filter((e) => e.expiringSoon).length;
+  return n > 0 ? ` · ${n} expiring unserved` : "";
+}
+
 function InfractionsTab({
   records,
   categories,
@@ -673,9 +758,7 @@ function InfractionsTab({
       if (!matchKey) continue;
       m.get(matchKey)!.push(r);
     }
-    for (const list of m.values()) {
-      list.sort((a, b) => (a.date < b.date ? 1 : -1));
-    }
+    for (const list of m.values()) list.sort(byExpiryThenDate);
     return m;
   }, [records, categories]);
 
@@ -694,6 +777,7 @@ function InfractionsTab({
               <h3 className="cr-serve__group-title">{cat}</h3>
               <span className="cr-serve__group-count">
                 {list.length} {list.length === 1 ? "entry" : "entries"}
+                {expiringSuffix(list)}
               </span>
             </div>
             <div className="cr-serve__group-body">
@@ -778,6 +862,11 @@ function ByDormTab({
   if (total === 0) {
     return <div className="cr-empty">Nothing flagged for {dormsLabel}.</div>;
   }
+  hcStudents = [...hcStudents].sort(
+    (a, b) => hcStatusRank(a) - hcStatusRank(b),
+  );
+  todayRecords = [...todayRecords].sort(byExpiryThenDate);
+  weekendRecords = [...weekendRecords].sort(byExpiryThenDate);
 
   return (
     <div className="cr-groups-cols">
@@ -876,6 +965,7 @@ function Drawer({
     if (s.status !== "in" && s.checkOutISO) {
       fields.splice(5, 0, ["Checked out", formatCheckIn(s.checkOutISO)]);
     }
+    if (s.offCampusNow) fields.push(["Signed out to", s.offCampusNow]);
     if ((s.schoolDayMinutes ?? 0) > 0) {
       fields.push([
         "During school day (08:00–16:30)",
@@ -895,6 +985,14 @@ function Drawer({
       ["Description", e.description || "—"],
       ["Created by", e.createdBy || "—"],
     ];
+    if (e.watchlistExpiry) {
+      fields.push([
+        "Watchlist expires",
+        `${formatDateTime(e.watchlistExpiry)}${
+          e.expiringSoon ? ` (${formatExpiresIn(e.watchlistExpiry)})` : ""
+        }`,
+      ]);
+    }
   }
 
   return (
@@ -1026,6 +1124,12 @@ export function LiveClient(props: Props) {
     { refreshInterval: REFRESH_MS },
   );
 
+  const offCampus = useSWR<OffCampusResponse>(
+    "/api/orah/off-campus",
+    fetcher,
+    { refreshInterval: REFRESH_MS * 2 },
+  );
+
   const todayUrl = useMemo(() => {
     const params = new URLSearchParams({
       categories: props.todayCategories.join(","),
@@ -1082,11 +1186,12 @@ export function LiveClient(props: Props) {
       todayInfractions.mutate(),
       weekendInfractions.mutate(),
       dormNotes.mutate(),
+      offCampus.mutate(),
     ]);
     setRefreshing(false);
     setToast("Refreshed");
     window.setTimeout(() => setToast(null), 2000);
-  }, [hc, todayInfractions, weekendInfractions, dormNotes]);
+  }, [hc, todayInfractions, weekendInfractions, dormNotes, offCampus]);
 
   const allStudents = hc.data?.students ?? [];
   const hcMode: HCMode = hc.data?.mode === "evening" ? "evening" : "live";
@@ -1206,6 +1311,7 @@ export function LiveClient(props: Props) {
         asOf={now}
       />
       <LastNightStrip data={dormNotes.data} />
+      <OffCampusLateStrip data={offCampus.data} />
       <StatsStrip
         active={active}
         onSelect={setActive}

@@ -6,6 +6,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 import { auth } from "@/lib/auth";
+import { isWatchlistExpiringSoon } from "@/lib/dates";
 import { OrahError, isMockMode } from "@/lib/orah";
 import {
   buildHouseMap,
@@ -28,6 +29,10 @@ interface PastoralEntry {
   category: string;
   description: string;
   createdBy: string;
+  // Set when the record is on the watchlist with an expiry date.
+  watchlistExpiry?: string;
+  // Expires within 48 hours: about to drop off the list unserved.
+  expiringSoon?: boolean;
 }
 
 export async function GET(req: NextRequest) {
@@ -133,6 +138,11 @@ export async function GET(req: NextRequest) {
         category: r.pastoral_category?.name ?? "—",
         description: (r.description ?? r.note ?? "").slice(0, 280),
         createdBy: r.created_by?.name ?? "—",
+        watchlistExpiry:
+          r.watchlist && r.watchlist_expiry ? r.watchlist_expiry : undefined,
+        expiringSoon:
+          Boolean(r.watchlist) &&
+          isWatchlistExpiringSoon(r.watchlist_expiry, new Date(nowMs)),
       };
     });
 
@@ -144,6 +154,7 @@ export async function GET(req: NextRequest) {
         watchlistOnly,
         recordsScanned: records.length,
         returned: out.length,
+        expiringSoon: out.filter((e) => e.expiringSoon).length,
       },
       pulledAt: new Date().toISOString(),
       source: "orah",

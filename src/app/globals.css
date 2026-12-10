@@ -2132,6 +2132,41 @@ details[open] > .analytics-filters__summary::before { content: "▾ "; }
   text-transform: uppercase;
 }
 
+/* Watchlist flag about to lapse unserved */
+.cr-serve-card--expiring { box-shadow: inset 3px 0 0 var(--coral); }
+.cr-serve-card__expiring {
+  align-self: flex-start;
+  margin-top: 4px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  background: var(--coral-soft);
+  color: var(--coral-ink);
+}
+
+/* Late off-campus strip reuses the last-night strip, in the alert colour */
+.cr-lastnight--alert .cr-lastnight__dot { background: var(--coral); }
+.cr-lastnight--alert .cr-lastnight__label em { color: var(--coral-ink); }
+
+/* Health Center follow-up (Warnings review) */
+.cr-hcfu { margin-bottom: 18px; }
+.cr-hcfu__card { cursor: default; }
+.cr-hcfu__tag {
+  align-self: flex-start;
+  margin-top: 4px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.cr-hcfu__tag--streak { background: var(--coral-soft); color: var(--coral-ink); }
+.cr-hcfu__tag--repeat { background: var(--amber-soft); color: var(--amber-ink); }
+
 /* Tick-off (served) state */
 .cr-serve-card--has-check {
   grid-template-columns: 22px 36px 1fr;
